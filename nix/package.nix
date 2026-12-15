@@ -2,6 +2,7 @@
   lib,
   stdenv,
   callPackage,
+  applyPatches,
   fetchzip,
   cmake,
   ninja,
@@ -34,9 +35,14 @@
 
 let
   slang = callPackage ./slang.nix { };
-  glfw = fetchzip {
-    url = "https://github.com/glfw/glfw/archive/refs/tags/3.4.tar.gz";
-    hash = "sha256-FcnQPDeNHgov1Z07gjFze0VMz2diOrpbKZCsI96ngz0=";
+  # FETCHCONTENT_SOURCE_DIR_GLFW bypasses CMake's patch step.
+  glfw = applyPatches {
+    name = "glfw-3.5.1";
+    src = fetchzip {
+      url = "https://github.com/glfw/glfw/archive/refs/tags/3.5.1.tar.gz";
+      hash = "sha256-Vwi7MbzrQmcsENez987/Ju7H0pz0tSV6YC0DqwGeQ+w=";
+    };
+    patches = [ ../cmake/patches/glfw-wayland-pointer-removal.patch ];
   };
   imgui = fetchzip {
     url = "https://github.com/ocornut/imgui/archive/refs/tags/v1.92.8.tar.gz";
@@ -105,12 +111,20 @@ stdenv.mkDerivation {
     # Keep the dev script's RAM limit and also respect Nix's job allocation.
     substituteInPlace build_develop.bash \
       --replace-fail 'CPU_CORES=$(nproc)' 'CPU_CORES=''${NIX_BUILD_CORES:-1}' \
-      --replace-fail '--verbose -j' '--target spirula --verbose -j'
+      --replace-fail 'cmake --build "$build_dir" -j' 'cmake --build "$build_dir" --target spirula -j'
 
-    # Generated desktop entries point at the executable behind the runtime wrapper.
-    substituteInPlace src/app/gui/GuiMain.cpp \
-      --replace-fail '// Before the window maps: that is when the shell looks up its entry.' "" \
-      --replace-fail 'gui::register_desktop_entry();' ""
+    # Use the no-op implementation so the packaged launcher always runs the wrapper.
+    substituteInPlace src/app/gui/DesktopEntry.cpp \
+      --replace-fail '#if !defined(_WIN32) && !defined(__APPLE__)' '#if 0'
+
+    # Bound the window radius for GCC's array bounds check with -fno-strict-overflow.
+    substituteInPlace src/sfm/slam/Klt.cpp \
+      --replace-fail 'std::min(opt.radius, kMaxRadius)' 'std::clamp(opt.radius, 0, kMaxRadius)'
+
+    # GCC 16 diagnoses the unused coefficient counter.
+    substituteInPlace src/checkpoint/SplatGlb.cpp \
+      --replace-fail 'int l = 1, k = 0; l <= c.sh_degree' 'int l = 1; l <= c.sh_degree' \
+      --replace-fail 'm <= 2 * l; ++m, ++k' 'm <= 2 * l; ++m'
 
     # The dev script's source checks use Git even for an unpacked source archive.
     git init -q
